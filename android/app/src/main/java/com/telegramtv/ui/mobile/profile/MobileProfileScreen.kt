@@ -3,8 +3,10 @@ package com.telegramtv.ui.mobile.profile
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.*
@@ -22,7 +24,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.telegramtv.data.repository.AuthRepository
 import com.telegramtv.data.repository.SettingsRepository
+import com.telegramtv.serverless.settings.ServerlessSettingsViewModel
 import com.telegramtv.ui.mobile.auth.MobileLoginScreen
+import com.telegramtv.ui.settings.ServerlessSettingsSection
 import com.telegramtv.ui.theme.*
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
@@ -54,15 +58,19 @@ class MobileProfileViewModel @Inject constructor(
 @Composable
 fun MobileProfileScreen(
     viewModel: MobileProfileViewModel = hiltViewModel(),
-    onLogout: () -> Unit
+    onLogout: () -> Unit,
+    serverlessViewModel: ServerlessSettingsViewModel = hiltViewModel()
 ) {
     val userName by viewModel.userName.collectAsState()
     val serverUrl by viewModel.serverUrl.collectAsState()
+    val serverlessState by serverlessViewModel.uiState.collectAsState()
+    var showAppSettings by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MobileBackground)
+            .verticalScroll(rememberScrollState())
     ) {
         // Header
         Box(
@@ -109,10 +117,24 @@ fun MobileProfileScreen(
             
             ProfileMenuItem(
                 icon = Icons.Default.Settings,
-                title = "App Settings",
-                onClick = { /* TODO: Open Settings */ }
+                title = if (showAppSettings) "Hide App Settings" else "App Settings",
+                onClick = { showAppSettings = !showAppSettings }
             )
-            
+
+            if (showAppSettings) {
+                Spacer(modifier = Modifier.height(16.dp))
+                ServerlessSettingsSection(
+                    state = serverlessState,
+                    onSelectMode = { serverlessViewModel.selectAppMode(it) },
+                    onApiIdChange = { serverlessViewModel.onApiIdChange(it) },
+                    onApiHashChange = { serverlessViewModel.onApiHashChange(it) },
+                    onToggleHashVisibility = { serverlessViewModel.toggleApiHashVisibility() },
+                    onSaveCredentials = { serverlessViewModel.saveCredentials() },
+                    onUseSavedMessages = { serverlessViewModel.useSavedMessages() },
+                    onClear = { serverlessViewModel.clearServerlessSettings() }
+                )
+            }
+
             Spacer(modifier = Modifier.height(12.dp))
             
             ProfileMenuItem(
@@ -132,7 +154,7 @@ fun MobileProfileScreen(
             )
         }
         
-        Spacer(modifier = Modifier.weight(1f))
+        Spacer(modifier = Modifier.height(24.dp))
         
         Text(
             text = "Version 1.0.0",

@@ -4,9 +4,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -24,6 +26,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.telegramtv.serverless.settings.ServerlessSettingsViewModel
 import com.telegramtv.ui.components.TVButton
 import com.telegramtv.ui.components.TVIconButton
 import com.telegramtv.ui.theme.*
@@ -35,9 +38,11 @@ import com.telegramtv.ui.theme.*
 fun SettingsScreen(
     onBackClick: () -> Unit,
     onLogout: () -> Unit,
-    viewModel: SettingsViewModel = hiltViewModel()
+    viewModel: SettingsViewModel = hiltViewModel(),
+    serverlessViewModel: ServerlessSettingsViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val serverlessState by serverlessViewModel.uiState.collectAsState()
 
     Box(
         modifier = Modifier
@@ -51,17 +56,18 @@ fun SettingsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(48.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 64.dp, vertical = 48.dp)
         ) {
             // Header
             SettingsHeader(onBackClick = onBackClick)
 
-            Spacer(modifier = Modifier.height(48.dp))
+            Spacer(modifier = Modifier.height(32.dp))
 
             // Settings sections
             Column(
-                modifier = Modifier 
-                    .fillMaxWidth(0.6f)
+                modifier = Modifier
+                    .fillMaxWidth(0.62f)
                     .align(Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.spacedBy(24.dp)
             ) {
@@ -84,13 +90,25 @@ fun SettingsScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(32.dp))
+                // Server and serverless mode, API credentials
+                ServerlessSettingsSection(
+                    state = serverlessState,
+                    onSelectMode = { serverlessViewModel.selectAppMode(it) },
+                    onApiIdChange = { serverlessViewModel.onApiIdChange(it) },
+                    onApiHashChange = { serverlessViewModel.onApiHashChange(it) },
+                    onToggleHashVisibility = { serverlessViewModel.toggleApiHashVisibility() },
+                    onSaveCredentials = { serverlessViewModel.saveCredentials() },
+                    onUseSavedMessages = { serverlessViewModel.useSavedMessages() },
+                    onClear = { serverlessViewModel.clearServerlessSettings() }
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
 
                 // Logout button - raw Box to avoid Material/TV button theming issues
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .background(
                             color = Color(0xFF333333),
                             shape = RoundedCornerShape(8.dp)
@@ -105,6 +123,7 @@ fun SettingsScreen(
                         color = Color.White
                     )
                 }
+                Spacer(modifier = Modifier.height(32.dp))
             }
         }
 

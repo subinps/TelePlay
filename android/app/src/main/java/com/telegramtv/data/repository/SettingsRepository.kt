@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.telegramtv.BuildConfig
+import com.telegramtv.serverless.mode.AppMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -29,6 +30,7 @@ class SettingsRepository @Inject constructor(
         val BOT_USERNAME = stringPreferencesKey("bot_username")
         val AUTO_PLAY_NEXT = booleanPreferencesKey("auto_play_next")
         val PREFERRED_QUALITY = stringPreferencesKey("preferred_quality")
+        val APP_MODE = stringPreferencesKey("app_mode")
     }
 
     /**
@@ -98,6 +100,26 @@ class SettingsRepository @Inject constructor(
     suspend fun setPreferredQuality(quality: String) {
         context.settingsDataStore.edit { prefs ->
             prefs[PreferencesKeys.PREFERRED_QUALITY] = quality
+        }
+    }
+
+    /**
+     * Current mode of the app. Defaults to SERVER so existing installs keep
+     * using the backend until the user switches to serverless in settings.
+     */
+    val appMode: Flow<AppMode> = context.settingsDataStore.data.map { prefs ->
+        AppMode.fromStorage(prefs[PreferencesKeys.APP_MODE])
+    }
+
+    /** Read the app mode once, for example before wiring player data sources. */
+    suspend fun getAppMode(): AppMode {
+        return AppMode.fromStorage(context.settingsDataStore.data.first()[PreferencesKeys.APP_MODE])
+    }
+
+    /** Persist the selected app mode. */
+    suspend fun setAppMode(mode: AppMode) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[PreferencesKeys.APP_MODE] = mode.storageValue
         }
     }
 }
