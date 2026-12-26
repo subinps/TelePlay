@@ -2,13 +2,16 @@ package com.telegramtv.serverless.library
 
 import com.telegramtv.serverless.streaming.TelegramMediaLocation
 import com.telegramtv.serverless.streaming.TelegramMediaLocator
+import javax.inject.Inject
+import javax.inject.Singleton
 
 /**
  * Bridges [ServerlessLibraryRepository] rows to the streaming package's
  * [TelegramMediaLocation] so [com.telegramtv.serverless.streaming.TelegramDataSource]
  * can resolve `telegram://file/<id>` URIs.
  */
-class RepositoryMediaLocator(
+@Singleton
+class RepositoryMediaLocator @Inject constructor(
     private val repository: ServerlessLibraryRepository
 ) : TelegramMediaLocator {
 

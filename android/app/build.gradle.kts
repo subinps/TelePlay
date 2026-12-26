@@ -161,6 +161,14 @@ dependencies {
     // Datastore for preferences
     implementation("androidx.datastore:datastore-preferences:1.0.0")
 
+    // Room local database for the serverless library
+    implementation("androidx.room:room-runtime:2.6.1")
+    implementation("androidx.room:room-ktx:2.6.1")
+    kapt("androidx.room:room-compiler:2.6.1")
+
+    // QR code generation for TV serverless login
+    implementation("com.google.zxing:core:3.5.3")
+
     // Testing
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.5")

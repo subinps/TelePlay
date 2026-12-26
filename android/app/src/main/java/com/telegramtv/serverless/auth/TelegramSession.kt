@@ -1,5 +1,7 @@
 package com.telegramtv.serverless.auth
 
+import kotlinx.coroutines.flow.StateFlow
+
 /**
  * Lifecycle of the embedded Telegram session.
  *
@@ -95,14 +97,38 @@ sealed class TelegramSessionException(message: String, cause: Throwable? = null)
 }
 
 /**
+ * One media file discovered in a Telegram chat, independent of TDLib types.
+ *
+ * [fileId] is the Telegram file identifier as a string (TDLib uses a 32 bit
+ * integer). [caption] is the message caption, used for optional metadata.
+ */
+data class TelegramStoredFile(
+    val chatId: Long,
+    val messageId: Long,
+    val fileId: String,
+    val sizeBytes: Long,
+    val fileName: String,
+    val mimeType: String? = null,
+    val durationSeconds: Int? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val thumbnailFileId: String? = null,
+    val dateEpochSeconds: Long = 0L,
+    val caption: String? = null
+)
+
+/**
  * The single entry point to Telegram for serverless mode.
  *
  * Implementations are expected to be backed by TDLib, hold one TDLib client per
- * app process, and expose session state as a [kotlinx.coroutines.flow.StateFlow].
- * Nothing in this interface depends on TDLib types so the rest of the app can
- * compile and be tested before the native library is added.
+ * app process, and expose session state as [authState]. Nothing in this
+ * interface depends on TDLib types so the rest of the app can compile and be
+ * tested independently from the native library.
  */
 interface TelegramSession {
+
+    /** Current authorization state, updated from TDLib updates. */
+    val authState: StateFlow<TelegramAuthState>
 
     /**
      * Create or reuse the embedded client with the given API credentials.
@@ -154,4 +180,49 @@ interface TelegramSession {
      * or null when the message is no longer available.
      */
     suspend fun resolveFileId(chatId: Long, messageId: Long): String?
+
+    /**
+     * Fetch a page of chat history and return the messages that carry a file
+     * (document, video, audio or animation). [fromMessageId] is exclusive when
+     * greater than zero; pass 0 to start from the newest message. Messages are
+     * returned newest first.
+     */
+    suspend fun fetchHistory(
+        chatId: Long,
+        fromMessageId: Long,
+        limit: Int
+    ): List<TelegramStoredFile>
+
+    /**
+     * Send a local file to [chatId] as a document with an optional caption.
+     * Returns the stored file metadata extracted from the sent message.
+     */
+    suspend fun sendDocument(
+        chatId: Long,
+        localFilePath: String,
+        fileName: String,
+        caption: String?
+    ): TelegramStoredFile
+}
+
+/** User readable text for a [TelegramSessionException]. */
+fun TelegramSessionException.userFacingMessage(): String = when (this) {
+    is TelegramSessionException.InvalidCredentials ->
+        message ?: "Telegram API credentials are invalid"
+    is TelegramSessionException.InvalidPhoneNumber ->
+        message ?: "Telegram rejected this phone number"
+    is TelegramSessionException.InvalidCode ->
+        message ?: "The login code is incorrect or expired"
+    is TelegramSessionException.InvalidPassword ->
+        message ?: "The two step verification password is incorrect"
+    is TelegramSessionException.QrExpired ->
+        message ?: "The QR code expired. Request a new one"
+    is TelegramSessionException.NotAuthorized ->
+        message ?: "Not signed in to Telegram"
+    is TelegramSessionException.FloodWait ->
+        "Telegram asked to wait $retryAfterSeconds seconds. Try again after that"
+    is TelegramSessionException.StaleFileReference ->
+        "This Telegram file reference expired. Run Sync to refresh the library"
+    is TelegramSessionException.StorageUnavailable ->
+        message ?: "Telegram storage is unavailable"
 }

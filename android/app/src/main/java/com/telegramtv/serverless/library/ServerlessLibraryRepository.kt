@@ -137,6 +137,13 @@ interface ServerlessLibraryRepository {
     suspend fun forgetFile(localId: Long)
 
     /**
+     * Delete every local library row (files, folders, progress, sync state).
+     * Called after Telegram logout so the next account starts clean; Telegram
+     * messages themselves are untouched.
+     */
+    suspend fun wipeLocalLibrary() {}
+
+    /**
      * Scan [chatId] history from [fromMessageId] (exclusive, newest first) and
      * reconcile it into the local database. Pass 0 to start from the newest
      * message. Returns counts for UI feedback.

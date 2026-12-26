@@ -23,6 +23,9 @@ object TelegramUris {
         return "$PREFIX$localFileId"
     }
 
+    /** True when [uri] is a `telegram://file/<id>` playback URI. */
+    fun matches(uri: Uri): Boolean = parseLocalFileId(uri) != null
+
     /**
      * Extract the local library id from a URI, or null when [uri] is not a
      * serverless file URI or the id is not a positive long.

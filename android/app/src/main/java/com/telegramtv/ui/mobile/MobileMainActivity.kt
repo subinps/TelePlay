@@ -187,7 +187,9 @@ class MobileMainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                         color = MaterialTheme.colorScheme.background
                     ) {
-                        MobileApp(startDestination = startDestination)
+                        // ROUTE_LEGACY_START lets MobileScaffold branch on the
+                        // persisted AppMode (server vs serverless) at launch.
+                        MobileApp(startDestination = ROUTE_LEGACY_START)
                     }
                 }
             }

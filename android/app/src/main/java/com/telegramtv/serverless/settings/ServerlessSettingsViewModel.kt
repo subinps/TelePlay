@@ -39,9 +39,10 @@ data class ServerlessSettingsUiState(
 /**
  * ViewModel behind the serverless settings section and the mode switch.
  *
- * It only edits local settings in this phase. The login and library screens
- * read [ServerlessSettingsRepository.hasUsableCredentials] to enable the
- * serverless entry points once a TDLib session implementation exists.
+ * It edits local serverless settings (API credentials, storage chat) and the
+ * app mode. Login and library screens read the saved values through
+ * [ServerlessSettingsRepository]; the TDLib session implementation is bound in
+ * the Hilt graph alongside this ViewModel.
  */
 @HiltViewModel
 class ServerlessSettingsViewModel @Inject constructor(
@@ -136,7 +137,7 @@ class ServerlessSettingsViewModel @Inject constructor(
             _uiState.value = _uiState.value.copy(
                 info = when (mode) {
                     AppMode.SERVER -> "Server mode selected"
-                    AppMode.SERVERLESS -> "Serverless mode selected. Telegram login comes in the next build."
+                    AppMode.SERVERLESS -> "Serverless mode selected. Opening Telegram login"
                 }
             )
         }

@@ -26,6 +26,15 @@ import com.telegramtv.data.model.FileItem
 import com.telegramtv.data.repository.AuthRepository
 import com.telegramtv.data.repository.FilesRepository
 import com.telegramtv.data.repository.SettingsRepository
+import com.telegramtv.serverless.library.LocalWatchProgress
+import com.telegramtv.serverless.library.ServerlessFile
+import com.telegramtv.serverless.library.ServerlessLibraryRepository
+import com.telegramtv.serverless.mode.AppMode
+import com.telegramtv.serverless.streaming.TelegramChunkCache
+import com.telegramtv.serverless.streaming.TelegramChunkReader
+import com.telegramtv.serverless.streaming.TelegramDataSource
+import com.telegramtv.serverless.streaming.TelegramMediaLocator
+import com.telegramtv.serverless.streaming.serverlessMediaItem
 import com.telegramtv.service.AudioPlaybackService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -108,7 +117,8 @@ data class PlayerUiState(
     val videoOffsetY: Float = 0f,
     val orientationLock: Int = 0, // 0=Auto, 1=Landscape, 2=Portrait
     val playbackSpeed: Float = 1.0f,
-    val isAudioFile: Boolean = false
+    val isAudioFile: Boolean = false,
+    val serverlessFile: ServerlessFile? = null
 )
 
 /**
@@ -122,7 +132,11 @@ class PlayerViewModel @Inject constructor(
     private val httpDataSourceFactory: DefaultHttpDataSource.Factory,
     private val filesRepository: FilesRepository,
     private val settingsRepository: SettingsRepository,
-    private val authRepository: AuthRepository
+    private val authRepository: AuthRepository,
+    private val serverlessRepository: ServerlessLibraryRepository,
+    private val telegramLocator: TelegramMediaLocator,
+    private val telegramChunkReader: TelegramChunkReader,
+    private val telegramChunkCache: TelegramChunkCache
 ) : ViewModel() {
 // ... (existing code) ...
 
@@ -199,6 +213,10 @@ class PlayerViewModel @Inject constructor(
     }
 
     private val fileId: Int = savedStateHandle.get<Int>("fileId") ?: 0
+
+    /** Local library id used by serverless mode. */
+    private val localFileId: Long =
+        savedStateHandle.get<Long>("localFileId") ?: fileId.toLong()
 
     private val _uiState = MutableStateFlow(PlayerUiState())
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
@@ -311,7 +329,9 @@ class PlayerViewModel @Inject constructor(
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
             message.contains("Unable to connect", ignoreCase = true) ||
-            message.contains("timeout", ignoreCase = true) -> {
+            message.contains("timeout", ignoreCase = true) ||
+            message.contains("Telegram read failed", ignoreCase = true) ||
+            message.contains("Telegram asked to wait", ignoreCase = true) -> {
                 PlaybackError(
                     title = "Connection Error",
                     description = "Could not connect to the server. Please check your internet connection and try again.",
@@ -334,7 +354,8 @@ class PlayerViewModel @Inject constructor(
             }
             // File not found
             message.contains("404", ignoreCase = true) ||
-            message.contains("not found", ignoreCase = true) -> {
+            message.contains("not found", ignoreCase = true) ||
+            message.contains("not in the local library", ignoreCase = true) -> {
                 PlaybackError(
                     title = "File Not Found",
                     description = "This file is no longer available or may have been deleted.",
@@ -528,6 +549,12 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, error = null)
 
+            val mode = settingsRepository.getAppMode()
+            if (mode == AppMode.SERVERLESS) {
+                loadAndPlayServerless()
+                return@launch
+            }
+
             // Load file info
             val fileResult = filesRepository.getFile(fileId)
             fileResult.fold(
@@ -618,6 +645,103 @@ class PlayerViewModel @Inject constructor(
     }
 
     /**
+     * Serverless playback branch: resolves the local library row, prefers a
+     * downloaded copy in Downloads, otherwise streams through
+     * [TelegramDataSource] using `telegram://file/<localId>`.
+     */
+    @OptIn(UnstableApi::class)
+    private suspend fun loadAndPlayServerless() {
+        val local = serverlessRepository.getFile(localFileId)
+        if (local == null) {
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                error = PlaybackError(
+                    title = "Not in Library",
+                    description = "This item is not in the local serverless library. Run Sync and try again.",
+                    technicalDetails = null,
+                    canRetry = false,
+                    errorType = ErrorType.FILE_NOT_FOUND
+                )
+            )
+            return
+        }
+
+        val fileName = local.ref.fileName
+        val storeFile: com.telegramtv.data.model.FileItem = FileItem(
+            id = local.id.toInt(),
+            userId = 0,
+            folderId = local.folderId?.toInt(),
+            fileId = local.ref.telegramFileId,
+            fileUniqueId = local.ref.telegramFileId,
+            channelMessageId = local.ref.messageId,
+            fileName = fileName,
+            fileSize = local.ref.sizeBytes,
+            mimeType = local.ref.mimeType,
+            fileType = when {
+                local.isVideo -> "video"
+                local.isAudio -> "audio"
+                else -> "document"
+            },
+            duration = local.ref.durationSeconds?.toDouble(),
+            width = local.width,
+            height = local.height,
+            thumbnailFileId = local.thumbnailFileId,
+            publicHash = null,
+            createdAt = "",
+            updatedAt = ""
+        )
+
+        if (resumePosition <= 0) {
+            serverlessRepository.getProgress(local.id)?.let { progress: LocalWatchProgress ->
+                if (!progress.completed && progress.positionSeconds > 0) {
+                    resumePosition = progress.positionSeconds.toLong() * 1000L
+                }
+            }
+        }
+
+        _uiState.value = _uiState.value.copy(
+            file = storeFile,
+            serverlessFile = local,
+            isAudioFile = local.isAudio
+        )
+
+        // Local Downloads preference, same as server mode.
+        val downloadsDir = Environment.getExternalStoragePublicDirectory(
+            Environment.DIRECTORY_DOWNLOADS
+        )
+        val localFile = File(downloadsDir, fileName)
+        val useLocalFile = localFile.exists() && localFile.length() > 0
+
+        val mediaItem: MediaItem
+        val mediaSourceFactory: DefaultMediaSourceFactory
+
+        if (useLocalFile) {
+            mediaItem = MediaItem.Builder()
+                .setUri(Uri.fromFile(localFile))
+                .setMediaId(localFileId.toString())
+                .build()
+            mediaSourceFactory = DefaultMediaSourceFactory(
+                DefaultDataSource.Factory(context, httpDataSourceFactory)
+            )
+        } else {
+            val telegramDataSourceFactory = TelegramDataSource.Factory(
+                locator = telegramLocator,
+                chunkReader = telegramChunkReader,
+                cache = telegramChunkCache
+            )
+            mediaItem = serverlessMediaItem(localFileId)
+            mediaSourceFactory = DefaultMediaSourceFactory(telegramDataSourceFactory)
+        }
+
+        exoPlayer.setMediaSource(mediaSourceFactory.createMediaSource(mediaItem))
+        exoPlayer.prepare()
+        if (resumePosition > 0) {
+            exoPlayer.seekTo(resumePosition)
+        }
+        exoPlayer.playWhenReady = true
+    }
+
+    /**
      * Retry playback after error.
      */
     fun retry() {
@@ -655,6 +779,11 @@ class PlayerViewModel @Inject constructor(
     fun openInExternalPlayer(context: Context) {
         viewModelScope.launch {
             val file = _uiState.value.file ?: return@launch
+            if (settingsRepository.getAppMode() == AppMode.SERVERLESS) {
+                // Serverless items have no public HTTP URL; the Telegram data
+                // source only works inside this app's ExoPlayer instance.
+                return@launch
+            }
             val serverUrl = settingsRepository.getServerUrl()
             
             // Get public link instead of tokenized one
@@ -917,7 +1046,8 @@ class PlayerViewModel @Inject constructor(
     }
 
     /**
-     * Save current playback progress to backend.
+     * Save current playback progress to backend (server mode) or Room
+     * (serverless mode).
      */
     fun saveProgress(completed: Boolean = false) {
         val position = (exoPlayer.currentPosition / 1000).toInt()
@@ -928,12 +1058,27 @@ class PlayerViewModel @Inject constructor(
 
         progressSaveJob?.cancel()
         progressSaveJob = viewModelScope.launch {
-            filesRepository.updateWatchProgress(
-                fileId = fileId,
-                position = position,
-                duration = duration,
-                completed = completed
-            )
+            val mode = settingsRepository.getAppMode()
+            if (mode == AppMode.SERVERLESS) {
+                val localId = _uiState.value.serverlessFile?.id ?: localFileId
+                if (localId <= 0L) return@launch
+                serverlessRepository.saveProgress(
+                    LocalWatchProgress(
+                        fileId = localId,
+                        positionSeconds = position,
+                        durationSeconds = duration,
+                        completed = completed,
+                        updatedAtEpochSeconds = System.currentTimeMillis() / 1000L
+                    )
+                )
+            } else {
+                filesRepository.updateWatchProgress(
+                    fileId = fileId,
+                    position = position,
+                    duration = duration,
+                    completed = completed
+                )
+            }
         }
     }
 

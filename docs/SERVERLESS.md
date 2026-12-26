@@ -1,6 +1,6 @@
 # TelePlay Serverless Architecture
 
-Status: Phase 1 foundation. The document describes the target serverless design and exactly what is implemented in this branch (`feat/serverless-tdlib`) versus what remains.
+Status: Phase 2 implementation. Phase 1 laid down the interfaces and streaming bridge; phase 2 adds the vendored TDLib API surface, the embedded session, Room library, serverless login and library UI, and the serverless player branch. This document describes the target serverless design and exactly what is implemented in this branch (`feat/serverless-tdlib`) versus what remains.
 
 ## 1. How the Android app works today
 
@@ -164,9 +164,37 @@ Known limits of chunk streaming:
 - Migration from server mode: users with an existing backend library need the server running once to export metadata, or the app must index the storage channel directly if the same account has access. Document this clearly.
 - Build complexity: adding TDLib requires NDK compatible prebuilt binaries or a maintained wrapper artifact, which is a larger binary and supply chain decision. Pin versions and checksums.
 
+## 4.1 Phase 2 implementation in this branch
+
+Added on top of phase 1:
+
+- TDLib Java API surface in `app/src/main/java/org/drinkless/tdlib/` (`TdApi.kt`, `Client.kt`). No reliable official Maven artifact was available for Android native binaries, so the shape of the official generated Java API is vendored as a compile time contract. `TdlibNative` checks `System.loadLibrary("tdjson")`; when the native library is absent the session moves to `TelegramAuthState.Failed` with a clear message instead of crashing.
+- `com.telegramtv.serverless.tdlib.TdlibTelegramSession`: `TelegramSession` implementation with `initialize`, phone, code, password, QR request and refresh, `readFileRange` (4096 aligned `DownloadFile` plus local prefix read), `fetchHistory`, `sendDocument`, `resolveFileId`, `logout` and `destroy`. FloodWait, code, password, file reference and auth errors map to `TelegramSessionException` subtypes. The TDLib database key lives in `EncryptedSharedPreferences` through `TdlibKeyStore` (private prefs fallback below Android 6).
+- Room schema in `com.telegramtv.serverless.library.db`: `serverless_files`, `serverless_folders`, `watch_progress`, `sync_state` with DAOs and `TelePlayServerlessDatabase`.
+- `RoomServerlessLibraryRepository`: list, search, continue watching, recently added, progress, folders, forget, paged `syncFromTelegram` with `tp-folder:` caption hints, and `uploadFile` through `sendDocument`.
+- Hilt wiring: `ServerlessModule` binds session, repository, chunk reader (`TdlibChunkReader`) and media locator (`RepositoryMediaLocator`); `ServerlessCacheModule` provides one shared `TelegramChunkCache`.
+- TV UI in `com.telegramtv.ui.serverless`: `ServerlessLoginScreen` (QR primary with phone plus code fallback, API credentials step), `ServerlessHomeScreen` (sync, upload via document picker, continue watching, folders, files), `ServerlessDetailsScreen`, `ServerlessSettingsScreen`, `TelegramQrCode` (ZXing core).
+- Mobile UI: `ServerlessMobileLoginScreen` (phone number, OTP, two step password and QR alternative), `ServerlessMobileHomeScreen` (continue watching, recent, folders, upload FAB), with `MobileStartViewModel` choosing the route from `AppMode`.
+- Navigation branches on `AppMode`: TV `NavGraph` starts at serverless login when the mode is SERVERLESS and recreates on a mode switch; mobile `MobileScaffold` resolves the start route through `MobileStartViewModel`; server mode routes are unchanged.
+- `PlayerViewModel` branches on `AppMode`: serverless resolves the local Room row, keeps the Downloads preference and otherwise streams `telegram://file/<id>` through `TelegramDataSource.Factory`; progress is stored in Room instead of the backend.
+- Dependencies added to `app/build.gradle.kts`: Room 2.6.1 (runtime, ktx, compiler kapt), ZXing core 3.5.3.
+
+### Native TDLib libraries
+
+The app compiles and installs without native TDLib. For a working embedded session, build TDLib for Android with JNI enabled and place the libraries per ABI:
+
+```
+app/src/main/jniLibs/arm64-v8a/libtdjson.so
+app/src/main/jniLibs/armeabi-v7a/libtdjson.so
+app/src/main/jniLibs/x86/libtdjson.so
+app/src/main/jniLibs/x86_64/libtdjson.so
+```
+
+The vendored `Client.kt` declares `nativeClientCreate`, `nativeClientSend`, `nativeClientExecute`, `nativeClientDestroy` and `nativeClientReceive` as JNI entry points on `libtdjson.so`. A stock TDLib build does not export these JNI symbols (it exposes a C JSON API and a separate Java JNI wrapper with different class layout), so a real build needs either a matching JNI shim or swapping the vendored package for the official generated `Client.java` and `TdApi.java` and adapting `TdlibTelegramSession` to `Client.create(updateHandler, defaultHandler, eventIds)` and the polling loop. Until then the serverless login surfaces the missing-library message from `TdlibNative.unavailableMessage()`.
+
 ## 5. Phase 1 implementation in this branch
 
-Implemented, credential free and compile friendly:
+Phase 1 status (all still present):
 
 - `com.telegramtv.serverless.mode.AppMode`: explicit `SERVER` and `SERVERLESS` values. `SettingsRepository` persists the mode; `SettingsViewModel` and `SettingsScreen` expose a mode selector. Default stays `SERVER`, so existing behavior is unchanged.
 - `com.telegramtv.serverless.auth`: `TelegramSession` interface, auth state model and user profile. No TDLib dependency yet.
@@ -181,13 +209,12 @@ Not implemented yet (explicitly out of phase 1):
 - No storage channel sync, upload, thumbnail or serverless login screen. Login still uses the backend; the serverless credential fields only save validated values locally.
 - No serverless player wiring. `PlayerViewModel` still streams from the configured server URL.
 
-## 6. Next steps to a testable APK
+## 6. Remaining gaps and next steps to a testable APK
 
-1. Pick a TDLib distribution, for example the official `tdlib` prebuilt Android artifacts or a pinned `org.drinkless:tdlib` style wrapper. Add it to `app/build.gradle.kts`, verify native libs for `arm64-v8a` and `armeabi-v7a`, and raise the release APK size budget.
-2. Implement `TdlibTelegramSession` behind `TelegramSession`: initialize with stored API credentials, handle auth states, QR token flow, phone and code, password, logout and destroy. Add a Hilt module binding it as the `TelegramSession` implementation.
-3. Store the TDLib database encryption key through EncryptedSharedPreferences or Keystore, pass `databaseDirectory` and `filesDirectory` under `context.filesDir`.
-4. Add Room with the tables in section 2.3 and implement `RoomServerlessLibraryRepository` plus a `ServerlessMediaLocator` adapter so `TelegramDataSource` can resolve local ids.
-5. Implement `TdlibChunkReader` using `downloadFile` with 4096 aligned offsets and 1 MiB limit, plus a `downloadFile` completion read of the local prefix, and map FloodWait and file reference errors into typed exceptions.
-6. Build a serverless login screen (QR for TV, phone plus OTP for mobile) and a serverless home that reads from the local repository. Switch destinations based on `AppMode`.
-7. In `PlayerViewModel`, branch on `AppMode`: server mode keeps `DefaultHttpDataSource`, serverless mode builds a `ProgressiveMediaSource` with `TelegramDataSourceFactory` and `telegram://file/<localId>` items. Keep local Downloads preference.
-8. Implement upload and history sync in `ServerlessLibraryRepository`, then test on a physical TV and phone with a small MP4, a large MKV and a 2 GB file. Measure cold start, seek latency and memory.
+1. Native TDLib is not bundled. The vendored API stub compiles, but a real build must either add `libtdjson.so` per ABI with a JNI shim matching `Client.kt` or replace the stub package with the official generated `Client.java`, `TdApi.java` and native libraries. Verify `arm64-v8a` and `armeabi-v7a` splits and measure the release APK size.
+2. No Gradle, JDK or Android SDK was available in the authoring environment, so the code has not been compiled or run. Run `./gradlew :app:assembleDebug` and `./gradlew :app:testDebugUnitTest` first.
+3. Storage chat selection: only Saved Messages (the user's own id) and an explicit `storageChatId` value are supported. There is no chat picker yet.
+4. Thumbnails are not fetched from `thumbnailFileId`; the library cards use type icons.
+5. Folder placement survives sync only through the `tp-folder:` caption convention; uploads do not write a `tp-folder:` caption yet.
+6. `readFileRange` uses TDLib `DownloadFile` offsets capped at `Int.MAX_VALUE` (2 GB). Files at or above that boundary need chunked range handling.
+7. Cross device progress and metadata sync beyond the caption hint are not implemented. Test on a physical TV and phone with a small MP4, a large MKV and a 2 GB file, and measure cold start, seek latency and memory.

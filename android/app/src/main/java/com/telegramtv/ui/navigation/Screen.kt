@@ -17,4 +17,19 @@ sealed class Screen(val route: String) {
     }
     object Search : Screen("search")
     object Settings : Screen("settings")
+
+    /** Serverless sign in: QR on TV, phone plus OTP on mobile. */
+    object ServerlessLogin : Screen("serverless/login")
+
+    /** Serverless library home and item details. */
+    object ServerlessHome : Screen("serverless/home")
+    object ServerlessDetails : Screen("serverless/details/{localFileId}") {
+        fun createRoute(localFileId: Long) = "serverless/details/$localFileId"
+    }
+
+    /** Serverless player keyed by local library id. */
+    object ServerlessPlayer : Screen("serverless/player/{localFileId}?startPosition={startPosition}") {
+        fun createRoute(localFileId: Long, startPosition: Long = 0L) =
+            "serverless/player/$localFileId?startPosition=$startPosition"
+    }
 }

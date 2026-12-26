@@ -22,8 +22,9 @@ private val Context.serverlessDataStore: DataStore<Preferences> by preferencesDa
  *
  * There are no built in credentials: both the API ID and the API hash start
  * empty and must be entered by the user from my.telegram.org. Values stay in
- * app private DataStore. Phase 2 will move the hash behind Keystore backed
- * encryption together with the TDLib database key.
+ * app private DataStore. The API hash is user supplied at runtime; the TDLib
+ * database encryption key lives separately in Keystore backed storage through
+ * `TdlibKeyStore`.
  */
 @Singleton
 class ServerlessSettingsRepository @Inject constructor(
